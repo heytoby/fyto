@@ -257,6 +257,7 @@
 #define _VIV_STRETCH_BLT_STITCH_SIZE		512
 
 #include "viv.h"
+#include "cold_trace.h"
 #include <dwmapi.h>
 static COLORREF _viv_exif_background(void);
 #include "fast_jpeg.h"
@@ -2572,6 +2573,7 @@ static void _viv_retain_display_before_load(const WIN32_FIND_DATA *target)
 
 static void _viv_open(WIN32_FIND_DATA *fd,int is_preload)
 {
+    fyto_cold_trace("open",fd->cFileName,0,0,is_preload);
     _viv_preview_t cached = {0};
     BOOL preserve_preload = FALSE;
     if (is_preload && (_viv_active_load || (_viv_load_image_next_fd && !_viv_load_image_next_is_preload) ||
@@ -12064,9 +12066,11 @@ static BOOL _viv_jpeg_display_preview(_viv_load_job_t *job, fyto_wic_image *jpeg
     }
     if (!denominator) return FALSE;
 
+    fyto_cold_trace("decode-begin",job->filename,target_wide,target_high,denominator);
     bitmap = fyto_jpeg_decode_image(jpeg,
         jpeg->wide, jpeg->high, denominator, 32, &wide, &high,
         jpeg->cancelled, jpeg->cancel_context);
+    fyto_cold_trace("decode-end",job->filename,wide,high,denominator);
     if (!bitmap) return FALSE;
     if (orientation > 1) {
         HBITMAP oriented = fyto_orient_display_bitmap(bitmap, orientation, _viv_load_discarded, job);
@@ -12088,12 +12092,14 @@ static BOOL _viv_jpeg_display_preview(_viv_load_job_t *job, fyto_wic_image *jpeg
         }
         DeleteObject(bitmap);
     }
+    fyto_cold_trace("scale-end",job->filename,target_wide,target_high,0);
     if(!fyto_icc_apply_bitmap(jpeg,scaled)){DeleteObject(scaled);return FALSE;}
     if (_viv_load_stop_state(job) == _VIV_LOAD_DISCARD)
     {
         DeleteObject(scaled);
         return TRUE;
     }
+    fyto_cold_trace("preview-post",job->filename,target_wide,target_high,0);
     preview.hbitmap = scaled;
     preview.wide = target_wide;
     preview.high = target_high;
@@ -12118,8 +12124,10 @@ static BOOL _viv_load_fast_jpeg(_viv_load_job_t *job, IStream *stream, int *know
 #ifdef FYTO_HAVE_TURBO_JPEG
     fyto_jpeg_set_input(&jpeg, stream, _viv_load_discarded, job);
 #endif
+    fyto_cold_trace("header-begin",job->filename,0,0,0);
     if (fyto_jpeg_open(&jpeg, input ? input : stream, job->use_icm))
     {
+        fyto_cold_trace("header-end",job->filename,jpeg.wide,jpeg.high,0);
         BOOL reduce = _viv_loading_in_background(job) && !_viv_cache_image_fits(jpeg.wide, jpeg.high, 1);
         int orientation = job->use_orientation ? fyto_jpeg_orientation(&jpeg) : 0;
         if (orientation < 0) orientation = os_get_orientation(job->filename);
@@ -12202,6 +12210,7 @@ static BOOL _viv_load_fast_jpeg(_viv_load_job_t *job, IStream *stream, int *know
 
 static DWORD WINAPI _viv_load_image_thread_proc(void *param)
 {
+    fyto_cold_trace("worker",((_viv_load_job_t *)param)->filename,0,0,0);
     _viv_load_job_t *job = param;
 	_viv_reply_load_image_first_frame_t first_frame;
 	IStream *stream;
@@ -16493,6 +16502,7 @@ static void _viv_set_view_mode(BOOL standard)
 
 static void _viv_start_first_frame(void)
 {
+    fyto_cold_trace("present-begin",_viv_frame_fd->cFileName,_viv_image_wide,_viv_image_high,0);
     _viv_complete_detail_actions();
     BOOL was_deferred = title_deferred;
     title_deferred = TRUE;
@@ -16562,6 +16572,7 @@ static void _viv_start_first_frame(void)
     title_deferred = was_deferred;
     if (title_dirty) title_paint(_viv_hwnd);
     _viv_update_exif();
+    fyto_cold_trace("present-end",_viv_frame_fd->cFileName,_viv_image_wide,_viv_image_high,0);
 }			
 
 // the preload has completed and we 
