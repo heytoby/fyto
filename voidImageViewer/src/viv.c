@@ -16502,7 +16502,6 @@ static void _viv_set_view_mode(BOOL standard)
 
 static void _viv_start_first_frame(void)
 {
-    fyto_cold_trace("present-begin",_viv_frame_fd->cFileName,_viv_image_wide,_viv_image_high,0);
     _viv_complete_detail_actions();
     BOOL was_deferred = title_deferred;
     title_deferred = TRUE;
@@ -16572,7 +16571,6 @@ static void _viv_start_first_frame(void)
     title_deferred = was_deferred;
     if (title_dirty) title_paint(_viv_hwnd);
     _viv_update_exif();
-    fyto_cold_trace("present-end",_viv_frame_fd->cFileName,_viv_image_wide,_viv_image_high,0);
 }			
 
 // the preload has completed and we 
