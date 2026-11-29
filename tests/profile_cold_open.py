@@ -67,7 +67,7 @@ for mode in ['fullscreen','window','maximized']:
             (exe.parent/'fyto.ini').write_text('[fyto]\nappdata=0\nmultiple_instances=1\ndefaults_version=5\nshow_caption=0\nshow_menu=0\nshow_status=0\nshow_controls=0\nshow_thickframe=0\npreload_next=0\n',encoding='ascii')
             (exe.parent/'associations.ini').write_text('[fyto]\nSetupVersion=1\n',encoding='ascii')
             for index in [0,1]:
-                trace=out/(f'{iteration}-{version}-{index}.tsv')
+                trace=out/(f'{mode}-{iteration}-{version}-{index}.tsv')
                 env=dict(os.environ,FYTO_AUDIT_COLD=str(trace.resolve())) if version=='candidate' else os.environ
                 h=None;p=None;start=time.perf_counter()
                 try:
