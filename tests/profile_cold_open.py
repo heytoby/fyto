@@ -59,28 +59,42 @@ def pixel_ready(h,index):
 def percentile(xs,p):return sorted(xs)[max(0,math.ceil(len(xs)*p)-1)]
 
 runs=[]
-for iteration in range(3):
-    for version in ['52','72','candidate']:
-        folder=root/'build'/('released-'+version)
-        exe=next(folder.rglob('fyto.exe'))
-        (exe.parent/'fyto.ini').write_text('[fyto]\nappdata=0\nmultiple_instances=1\ndefaults_version=5\nshow_caption=0\nshow_menu=0\nshow_status=0\nshow_controls=0\nshow_thickframe=0\npreload_next=0\n',encoding='ascii')
-        (exe.parent/'associations.ini').write_text('[fyto]\nSetupVersion=1\n',encoding='ascii')
-        for index in [0,1]:
-            trace=out/(f'{iteration}-{version}-{index}.tsv')
-            env=dict(os.environ,FYTO_AUDIT_COLD=str(trace.resolve())) if version=='candidate' else os.environ
-            h=None;p=None;start=time.perf_counter()
-            try:
-                p=subprocess.Popen([str(exe.resolve()),'/fullscreen',str((fixtures/f'{index:03}.jpg').resolve())],cwd=exe.parent,env=env)
-                wait(lambda:any(f'{index:03}.jpg' in label(handle) for handle,_ in wins(p.pid)))
-                h=next(handle for handle,_ in wins(p.pid) if f'{index:03}.jpg' in label(handle))
-                ready=wait(lambda:pixel_ready(h,index))
-                row={'iteration':iteration,'version':version,'file':index,'first_visible_ms':(ready-start)*1000}
-                runs.append(row);print(json.dumps(row),flush=True)
-                time.sleep(.1)
-            finally:
-                if h:u.PostMessageW(h,0x10,0,0)
-                if p:
-                    try:p.wait(timeout=8)
-                    except subprocess.TimeoutExpired:p.kill();p.wait()
-            if trace.exists():print(trace.read_text(),flush=True)
+for mode in ['fullscreen','window','maximized']:
+    for iteration in range(3):
+        for version in ['52','72','candidate']:
+            folder=root/'build'/('released-'+version)
+            exe=next(folder.rglob('fyto.exe'))
+            (exe.parent/'fyto.ini').write_text('[fyto]\nappdata=0\nmultiple_instances=1\ndefaults_version=5\nshow_caption=0\nshow_menu=0\nshow_status=0\nshow_controls=0\nshow_thickframe=0\npreload_next=0\n',encoding='ascii')
+            (exe.parent/'associations.ini').write_text('[fyto]\nSetupVersion=1\n',encoding='ascii')
+            for index in [0,1]:
+                trace=out/(f'{iteration}-{version}-{index}.tsv')
+                env=dict(os.environ,FYTO_AUDIT_COLD=str(trace.resolve())) if version=='candidate' else os.environ
+                h=None;p=None;start=time.perf_counter()
+                try:
+                    p=subprocess.Popen([str(exe.resolve()),'/'+mode,str((fixtures/f'{index:03}.jpg').resolve())],cwd=exe.parent,env=env)
+                    wait(lambda:any(f'{index:03}.jpg' in label(handle) for handle,_ in wins(p.pid)))
+                    h=next(handle for handle,_ in wins(p.pid) if f'{index:03}.jpg' in label(handle))
+                    ready=wait(lambda:pixel_ready(h,index))
+                    row={'iteration':iteration,'version':version,'file':index,'mode':mode,'first_visible_ms':(ready-start)*1000}
+                    runs.append(row);print(json.dumps(row),flush=True)
+                    time.sleep(.1)
+                finally:
+                    if h:u.PostMessageW(h,0x10,0,0)
+                    if p:
+                        try:p.wait(timeout=8)
+                        except subprocess.TimeoutExpired:p.kill();p.wait()
+                if trace.exists():
+                    data=trace.read_text();print(data,flush=True)
+                    events=[line for line in data.splitlines() if '\tdecode-begin\t' in line and line.endswith(f'{index:03}.jpg')]
+                    assert len(events)==1,('redundant decode',mode,index,len(events))
 (out/'results.json').write_text(json.dumps(runs,indent=2))
+
+for index in [0,1]:
+    def timings(version):
+        return [r['first_visible_ms'] for r in runs if r['version']==version and r['file']==index and r['mode']=='fullscreen']
+    a=timings('candidate');b=timings('52');old=timings('72')
+    assert len(a)==3 and len(b)==3 and len(old)==3
+    mean=lambda v:sum(v)/len(v)
+    assert mean(a)<=mean(b)*1.15+20,('slower than 52',index,a,b)
+    assert mean(a)<=mean(old)*.75,('startup improvement below 25 percent',index,a,old)
+print('First-open speed and single-decode gates passed',flush=True)

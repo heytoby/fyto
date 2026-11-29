@@ -1,7 +1,7 @@
 name: Profile uncached image opening
 on:
   push:
-    branches: ['perf/fyto-cold-open']
+    branches: ['perf/cold-investigation-only']
 permissions:
   contents: read
 jobs:

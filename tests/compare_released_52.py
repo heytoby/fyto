@@ -65,7 +65,7 @@ atexit.register(save_results)
 def record_error(t,v,tb):
     errors.append(str(v));save_results();sys.__excepthook__(t,v,tb)
 sys.excepthook=record_error
-for order,version in enumerate(['52','71','bandiview','72','72','71','52']):
+for order,version in enumerate(['52','71','bandiview','73','73','71','52']):
     vendor=version=='bandiview'
     folder=Path(os.environ['FYTO_BANDIVIEW_DIR']) if vendor else root/'build'/('released-'+version)
     candidates=list(folder.rglob('BandiView.exe' if vendor else 'fyto.exe'));assert len(candidates)==1,candidates
@@ -110,7 +110,7 @@ for order,version in enumerate(['52','71','bandiview','72','72','71','52']):
     (out/'results.json').write_text(json.dumps({'scope':'Exact released binaries, same runner, OS file cache warm, 24 complex 24MP local JPEGs, ABBA order; first correct target pixels, not full-resolution detail or physical scanout','display':[u.GetSystemMetrics(0),u.GetSystemMetrics(1)],'fixtures':manifest,'runs':runs},indent=2))
 
 # Gates cover revisiting this working set; first-seen decode is disclosed separately.
-candidate=[r for r in runs if r['version']=='72']
+candidate=[r for r in runs if r['version']=='73']
 baseline=[r for r in runs if r['version']=='71']
 vendor=[r for r in runs if r['version']=='bandiview']
 assert len(candidate)==2 and len(baseline)==2 and len(vendor)==1

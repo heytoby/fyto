@@ -2,7 +2,7 @@ name: Package fyto for Windows and macOS
 
 on:
   push:
-    branches: ['build/fyto-*', 'perf/fyto-52-comparison']
+    branches: ['build/fyto-*', 'perf/fyto-52-comparison', 'perf/fyto-cold-open']
   workflow_dispatch:
   workflow_call:
 
@@ -73,8 +73,29 @@ jobs:
       - name: Prepare candidate viewer for exact-binary comparison
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force build/released-72 | Out-Null
-          Copy-Item build/payload/fyto.exe build/released-72/fyto.exe
+          New-Item -ItemType Directory -Force build/released-73 | Out-Null
+          Copy-Item build/payload/fyto.exe build/released-73/fyto.exe
+      - name: Verify first opening without redundant decode
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $msi=Join-Path $env:RUNNER_TEMP 'fyto-72.msi'
+          Invoke-WebRequest 'https://github.com/heytoby/fyto/releases/download/v1.0.0.72-rc.1/fyto-Setup-1.0.0.72.msi' -OutFile $msi
+          if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne 'c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce'){throw '72 baseline digest mismatch'}
+          $target=Join-Path $pwd 'build/released-72'
+          $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if($p.ExitCode -ne 0){throw '72 extraction failed'}
+          New-Item -ItemType Directory -Force build/released-candidate | Out-Null
+          Copy-Item build/payload/fyto.exe build/released-candidate/fyto.exe
+          python tests/profile_cold_open.py
+          if($LASTEXITCODE){throw 'Cold open performance gate failed'}
+      - name: Preserve cold-open evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-cold-open
+          path: build/cold-open/*
+          retention-days: 14
       - name: Gate 24-photo revisit performance against 71 and BandiView
         shell: pwsh
         run: python tests/compare_released_52.py
@@ -82,7 +103,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fyto-72-performance
+          name: fyto-73-performance
           path: build/compare52/results.json
           if-no-files-found: warn
       - name: Preserve raw audit evidence even on failure
@@ -156,7 +177,7 @@ jobs:
   deliver:
     name: Publish downloadable test build
     needs: [windows, macos]
-    if: github.ref == 'refs/heads/perf/fyto-52-comparison' && startsWith(github.event.head_commit.message, 'deliver:')
+    if: github.ref == 'refs/heads/perf/fyto-cold-open' && startsWith(github.event.head_commit.message, 'deliver:')
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -177,32 +198,32 @@ jobs:
         run: |
           set -euo pipefail
           cd delivery
-          test -s fyto-Setup-1.0.0.72.exe
-          test -s fyto-Setup-1.0.0.72.msi
-          test -s fyto-1.0.0.72-macos-universal.dmg
+          test -s fyto-Setup-1.0.0.73.exe
+          test -s fyto-Setup-1.0.0.73.msi
+          test -s fyto-1.0.0.73-macos-universal.dmg
           sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          sha256sum fyto-Setup-1.0.0.72.exe fyto-Setup-1.0.0.72.msi fyto-1.0.0.72-macos-universal.dmg > DELIVERY-SHA256SUMS.txt
+          sha256sum fyto-Setup-1.0.0.73.exe fyto-Setup-1.0.0.73.msi fyto-1.0.0.73-macos-universal.dmg > DELIVERY-SHA256SUMS.txt
           cat > RELEASE-NOTES.txt <<'NOTES'
-          fyto 1.0.0.72 测试版
+          fyto 1.0.0.73 测试版
 
           Windows EXE/MSI 支持覆盖旧版安装；macOS 提供通用 DMG。
-          本版修复预览只保留8张导致较大图片组回看反复解码的问题：预览槽扩展至64，浏览历史预览独立限制为128MiB，保留原有帧与渲染缓存预留。发布须额外通过与71版和BandiView同图对比及256MiB原生私有提交峰值检查。首次读取复杂JPEG的解码耗时仍待优化，不宣称全部速度问题已解决。
+          本版修复先按临时窗口解码、再按全屏尺寸重复解码导致的首开回退；并保留72版的缓存修复：预览槽扩展至64，浏览历史预览独立限制为128MiB，保留原有帧与渲染缓存预留。发布须额外通过与71版和BandiView同图对比及256MiB原生私有提交峰值检查。首次打开新增与52/72版同图对比、三个窗口模式和只解码一次的检查。复杂JPEG本身的解码耗时和完整实机矩阵仍单独披露。
           发布前必须通过 Windows/macOS 构建、Windows 安装检查和36项后台验收，检查失败不会发布。
 
           本版为测试交付。高分辨率、多显示器/DPI、真实照片、打印/旋转、实际系统关联及应用内更新等完整实机矩阵仍未验收。
           主显示器、鼠标和用户本机安装未被操作。此测试版不替换稳定版更新通道。
           NOTES
-          tag='v1.0.0.72-rc.1'
+          tag='v1.0.0.73-rc.1'
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'This test release already exists; refusing to replace published files.' >&2
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title 'fyto 1.0.0.72 测试版' --notes-file RELEASE-NOTES.txt \
-            fyto-Setup-1.0.0.72.exe fyto-Setup-1.0.0.72.msi fyto-Setup-1.0.0.72.zip fyto-source-1.0.0.72.zip \
-            fyto-1.0.0.72-macos-universal.dmg fyto-1.0.0.72-macos-universal.zip DELIVERY-SHA256SUMS.txt
-          for file in fyto-Setup-1.0.0.72.exe fyto-Setup-1.0.0.72.msi fyto-1.0.0.72-macos-universal.dmg; do
+            --title 'fyto 1.0.0.73 测试版' --notes-file RELEASE-NOTES.txt \
+            fyto-Setup-1.0.0.73.exe fyto-Setup-1.0.0.73.msi fyto-Setup-1.0.0.73.zip fyto-source-1.0.0.73.zip \
+            fyto-1.0.0.73-macos-universal.dmg fyto-1.0.0.73-macos-universal.zip DELIVERY-SHA256SUMS.txt
+          for file in fyto-Setup-1.0.0.73.exe fyto-Setup-1.0.0.73.msi fyto-1.0.0.73-macos-universal.dmg; do
             curl --head --fail --silent --show-error --location --retry 3 --retry-delay 2 --retry-all-errors \
               --connect-timeout 10 --max-time 30 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file" >/dev/null
           done
