@@ -6470,6 +6470,49 @@ static int _viv_process_install_command_line_options(wchar_t *cl)
 	return 0;
 }
 
+static void _viv_apply_launch_geometry(int start_fullscreen,int start_window,int start_maximized,
+    int set_window_rect,int window_x,int window_y,int window_wide,int window_high)
+{
+	if (start_fullscreen)
+	{
+		if (!_viv_is_fullscreen)
+		{
+			_viv_toggle_fullscreen();
+			
+			if (start_maximized)
+			{
+				_viv_fullscreen_is_maxed = 1;
+			}
+		}
+	}
+	else
+	{
+		if (start_window)
+		{
+            if(IsZoomed(_viv_hwnd))ShowWindow(_viv_hwnd,SW_RESTORE);
+			if (_viv_is_fullscreen)
+			{
+				_viv_toggle_fullscreen();
+			}
+		}
+		else
+		{
+			if (set_window_rect)
+			{
+				SetWindowPos(_viv_hwnd,0,window_x,window_y,window_wide,window_high,SWP_NOZORDER|SWP_NOACTIVATE);
+			}
+		}
+
+		if (start_maximized)
+		{
+			if (!_viv_is_window_maximized(_viv_hwnd))
+			{
+				ShowWindow(_viv_hwnd,SW_MAXIMIZE);
+			}
+		}
+	}
+}
+
 static void _viv_process_command_line(wchar_t *cl)
 {
 	int setup_window=0;
@@ -6773,6 +6816,11 @@ static void _viv_process_command_line(wchar_t *cl)
 		// open the first image found (if multiple images passed).
 		// if we only specified a single image, use the single image filename.
         if(open_filename && !set_window_rect)fyto_open_image_on_primary(_viv_hwnd);
+        /* Decode once for the final view, rather than for a transient startup
+           rectangle which the fullscreen/maximized switch immediately replaces. */
+        _viv_apply_launch_geometry(start_fullscreen || (start_slideshow && !start_window),
+            start_window,start_maximized,set_window_rect,
+            window_x,window_y,window_wide,window_high);
         if ((open_filename) && (_viv_open_from_filename(open_filename)))
 		{
 			// all good.
@@ -6789,44 +6837,8 @@ static void _viv_process_command_line(wchar_t *cl)
 		_viv_slideshow();
 	}
 	
-	if (start_fullscreen)
-	{
-		if (!_viv_is_fullscreen)
-		{
-			_viv_toggle_fullscreen();
-			
-			if (start_maximized)
-			{
-				_viv_fullscreen_is_maxed = 1;
-			}
-		}
-	}
-	else
-	{
-		if (start_window)
-		{
-            if(IsZoomed(_viv_hwnd))ShowWindow(_viv_hwnd,SW_RESTORE);
-			if (_viv_is_fullscreen)
-			{
-				_viv_toggle_fullscreen();
-			}
-		}
-		else
-		{
-			if (set_window_rect)
-			{
-				SetWindowPos(_viv_hwnd,0,window_x,window_y,window_wide,window_high,SWP_NOZORDER|SWP_NOACTIVATE);
-			}
-		}
-
-		if (start_maximized)
-		{
-			if (!_viv_is_window_maximized(_viv_hwnd))
-			{
-				ShowWindow(_viv_hwnd,SW_MAXIMIZE);
-			}
-		}
-	}
+    _viv_apply_launch_geometry(start_fullscreen,start_window,start_maximized,
+        set_window_rect,window_x,window_y,window_wide,window_high);
     if(setup_window && !file_count && !_viv_frame_count){
         RECT work,empty;
         if(_viv_is_fullscreen)_viv_toggle_fullscreen();
