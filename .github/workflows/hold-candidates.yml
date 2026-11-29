@@ -1,0 +1,30 @@
+name: Hold unfinished candidate releases
+on:
+  push:
+    branches: ['maintenance/hold-unfinished-candidates']
+permissions:
+  contents: write
+jobs:
+  hold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Return exact unfinished candidates to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS='|' read -r tag id commit; do
+            json="$(gh api "repos/$GITHUB_REPOSITORY/releases/$id")"
+            test "$(jq -r '.tag_name' <<<"$json")" = "$tag"
+            test "$(jq -r '.prerelease' <<<"$json")" = true
+            test "$(jq -r '.target_commitish' <<<"$json")" = "$commit"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=true --latest=false
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.draft')" = true
+            echo "$tag retained as draft"
+          done <<'CANDIDATES'
+          v1.0.0.71-rc.1|456604346|b7ecaaa675c0feee85ce6a0a804e075b0dea447c
+          v1.0.0.72-rc.1|460485879|3737c3d0940b449ebecba844ba5a8ca572368318
+          v1.0.0.73-rc.1|462492108|5e14db853942be5bf24aa7db4b3179f5f0474b20
+          CANDIDATES
