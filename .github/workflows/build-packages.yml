@@ -10,15 +10,52 @@ permissions:
   contents: read
 
 jobs:
+  baselines:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Read exact baseline artifacts and verify bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir baselines
+          cd baselines
+          while IFS='|' read -r tag file digest run; do
+            if [ "$run" = 0 ]; then
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+            else
+              gh run download "$run" --repo "$GITHUB_REPOSITORY" --name fyto-Windows-x64 --dir "run-$run"
+              cp "run-$run/$file" "$file"
+            fi
+            printf '%s  %s\n' "$digest" "$file" | sha256sum -c -
+          done <<'BASELINES'
+          v1.0.0.52|fyto-Setup-1.0.0.52.msi|71e5b1694ff11cacc11f102bc5de03f94b30826143b62a04bcb994cfd1485baf|0
+          v1.0.0.71-rc.1|fyto-Setup-1.0.0.71.msi|c1e8ce4a1422aa369a797c16d86247b41e8173fe52ed0269493fcbfea71f5f69|45374053447
+          v1.0.0.72-rc.1|fyto-Setup-1.0.0.72.msi|c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce|45985778223
+          v1.0.0.73-rc.1|fyto-Setup-1.0.0.73.msi|0a76e1cb1be7ba356d80bf67a6e5971915c7f7659ad3eafe750a061f454de8d3|46283738514
+          BASELINES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fyto-baseline-msi
+          path: baselines/*.msi
+          retention-days: 7
+
   windows:
-    env:
-      GH_TOKEN: ${{ github.token }}
+    needs: baselines
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fyto-baseline-msi
+          path: ${{ runner.temp }}/baselines
       - name: Prepare JPEG assembler and image test fixtures
         shell: pwsh
         run: |
@@ -33,8 +70,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $msi=Join-Path $env:RUNNER_TEMP 'prefetch-baseline.msi'
-          gh release download 'v1.0.0.73-rc.1' --repo $env:GITHUB_REPOSITORY --pattern 'fyto-Setup-1.0.0.73.msi' --output $msi --clobber
-          if($LASTEXITCODE){throw 'Draft baseline download failed'}
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'baselines/fyto-Setup-1.0.0.73.msi') -Destination $msi
           if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne '0a76e1cb1be7ba356d80bf67a6e5971915c7f7659ad3eafe750a061f454de8d3'){throw '73 baseline digest mismatch'}
           $target=Join-Path $pwd 'build/prefetch-baseline'
           $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
@@ -72,8 +108,7 @@ jobs:
             $tag=if($v -eq '52'){'v1.0.0.52'}else{'v1.0.0.71-rc.1'}
             $expected=if($v -eq '52'){'71e5b1694ff11cacc11f102bc5de03f94b30826143b62a04bcb994cfd1485baf'}else{'c1e8ce4a1422aa369a797c16d86247b41e8173fe52ed0269493fcbfea71f5f69'}
             $msi=Join-Path $env:RUNNER_TEMP "fyto-$v.msi"
-            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern "fyto-Setup-1.0.0.$v.msi" --output $msi --clobber
-            if($LASTEXITCODE){throw 'Baseline download failed'}
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "baselines/fyto-Setup-1.0.0.$v.msi") -Destination $msi
             if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne $expected){throw 'Released MSI digest mismatch'}
             $target=Join-Path $pwd "build/released-$v"
             $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
@@ -108,8 +143,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $msi=Join-Path $env:RUNNER_TEMP 'fyto-72.msi'
-          gh release download 'v1.0.0.72-rc.1' --repo $env:GITHUB_REPOSITORY --pattern 'fyto-Setup-1.0.0.72.msi' --output $msi --clobber
-          if($LASTEXITCODE){throw '72 baseline download failed'}
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'baselines/fyto-Setup-1.0.0.72.msi') -Destination $msi
           if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne 'c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce'){throw '72 baseline digest mismatch'}
           $target=Join-Path $pwd 'build/released-72'
           $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
