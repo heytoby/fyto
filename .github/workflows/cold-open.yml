@@ -1,0 +1,52 @@
+name: Profile uncached image opening
+on:
+  push:
+    branches: ['perf/cold-investigation-only']
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare JPEG assembler and image test fixtures
+        shell: pwsh
+        run: |
+          if (!(Get-Command nasm -ErrorAction SilentlyContinue) -and !(Test-Path 'C:/Program Files/NASM/nasm.exe')) {
+            choco install nasm --version=2.16.03 --yes --no-progress
+            if ($LASTEXITCODE) { throw 'NASM install failed' }
+          }
+          python -m pip install --disable-pip-version-check --quiet pillow
+          if ($LASTEXITCODE) { throw 'Pillow is required for image regression tests' }
+      - name: Build and verify the Windows installer
+        id: build
+        shell: pwsh
+        run: ./scripts/Build-Release.ps1
+      - name: Extract exact 52 and 72 releases without installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($v in @('52','72')){
+            $tag=if($v -eq '52'){'v1.0.0.52'}else{'v1.0.0.72-rc.1'}
+            $expected=if($v -eq '52'){'71e5b1694ff11cacc11f102bc5de03f94b30826143b62a04bcb994cfd1485baf'}else{'c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce'}
+            $msi=Join-Path $env:RUNNER_TEMP "fyto-$v.msi"
+            Invoke-WebRequest "https://github.com/heytoby/fyto/releases/download/$tag/fyto-Setup-1.0.0.$v.msi" -OutFile $msi
+            if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne $expected){throw 'Release hash mismatch'}
+            $target=Join-Path $pwd "build/released-$v"
+            $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+            if($p.ExitCode -ne 0){throw 'MSI extraction failed'}
+          }
+          New-Item -ItemType Directory -Force build/released-candidate | Out-Null
+          Copy-Item build/payload/fyto.exe build/released-candidate/fyto.exe
+      - name: Record first opening and each decode stage
+        shell: pwsh
+        run: python tests/profile_cold_open.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fyto-cold-open-evidence
+          path: build/cold-open/*
+          retention-days: 7

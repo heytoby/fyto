@@ -2,7 +2,7 @@ name: Package fyto for Windows and macOS
 
 on:
   push:
-    branches: ['build/fyto-*']
+    branches: ['build/fyto-*', 'perf/fyto-52-comparison', 'perf/fyto-cold-open', 'perf/fyto-unread']
   workflow_dispatch:
   workflow_call:
 
@@ -10,13 +10,52 @@ permissions:
   contents: read
 
 jobs:
+  baselines:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Read exact baseline artifacts and verify bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir baselines
+          cd baselines
+          while IFS='|' read -r tag file digest run; do
+            if [ "$run" = 0 ]; then
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+            else
+              gh run download "$run" --repo "$GITHUB_REPOSITORY" --name fyto-Windows-x64 --dir "run-$run"
+              cp "run-$run/$file" "$file"
+            fi
+            printf '%s  %s\n' "$digest" "$file" | sha256sum -c -
+          done <<'BASELINES'
+          v1.0.0.52|fyto-Setup-1.0.0.52.msi|71e5b1694ff11cacc11f102bc5de03f94b30826143b62a04bcb994cfd1485baf|0
+          v1.0.0.71-rc.1|fyto-Setup-1.0.0.71.msi|c1e8ce4a1422aa369a797c16d86247b41e8173fe52ed0269493fcbfea71f5f69|45374053447
+          v1.0.0.72-rc.1|fyto-Setup-1.0.0.72.msi|c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce|45985778223
+          v1.0.0.73-rc.1|fyto-Setup-1.0.0.73.msi|0a76e1cb1be7ba356d80bf67a6e5971915c7f7659ad3eafe750a061f454de8d3|46283738514
+          BASELINES
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fyto-baseline-msi
+          path: baselines/*.msi
+          retention-days: 7
+
   windows:
+    needs: baselines
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fyto-baseline-msi
+          path: ${{ runner.temp }}/baselines
       - name: Prepare JPEG assembler and image test fixtures
         shell: pwsh
         run: |
@@ -26,9 +65,123 @@ jobs:
           }
           python -m pip install --disable-pip-version-check --quiet pillow
           if ($LASTEXITCODE) { throw 'Pillow is required for image regression tests' }
+      - name: Reproduce idle prefetch loop in exact 73 baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $msi=Join-Path $env:RUNNER_TEMP 'prefetch-baseline.msi'
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'baselines/fyto-Setup-1.0.0.73.msi') -Destination $msi
+          if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne '0a76e1cb1be7ba356d80bf67a6e5971915c7f7659ad3eafe750a061f454de8d3'){throw '73 baseline digest mismatch'}
+          $target=Join-Path $pwd 'build/prefetch-baseline'
+          $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'Baseline extraction failed'}
+          $exe=@(Get-ChildItem $target -Recurse -Filter fyto.exe)
+          if($exe.Count -ne 1){throw 'Baseline viewer missing'}
+          python tests/test_prefetch_idle.py --viewer $exe[0].FullName --label baseline --expect-loop
+          if($LASTEXITCODE){throw 'Baseline loop not reproduced'}
       - name: Build and verify the Windows installer
+        id: build
         shell: pwsh
         run: ./scripts/Build-Release.ps1
+      - name: Verify skipped prefetch stays idle and explicit open works
+        shell: pwsh
+        run: python tests/test_prefetch_idle.py --viewer build/payload/fyto.exe --label fixed
+      - name: Preserve prefetch evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-prefetch-idle
+          path: build/prefetch-idle/*
+          retention-days: 14
+      - name: Audit actual paint latency and 1000 image transitions
+        shell: pwsh
+        run: python tests/audit_runtime.py
+      - name: Check native formats, animation, replaced files and large directories
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        shell: pwsh
+        run: python tests/audit_extended.py
+      - name: Download and extract exact releases without installing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($v in @('52','71')){
+            $tag=if($v -eq '52'){'v1.0.0.52'}else{'v1.0.0.71-rc.1'}
+            $expected=if($v -eq '52'){'71e5b1694ff11cacc11f102bc5de03f94b30826143b62a04bcb994cfd1485baf'}else{'c1e8ce4a1422aa369a797c16d86247b41e8173fe52ed0269493fcbfea71f5f69'}
+            $msi=Join-Path $env:RUNNER_TEMP "fyto-$v.msi"
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "baselines/fyto-Setup-1.0.0.$v.msi") -Destination $msi
+            if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne $expected){throw 'Released MSI digest mismatch'}
+            $target=Join-Path $pwd "build/released-$v"
+            $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+            if($p.ExitCode -ne 0){throw 'MSI extraction failed'}
+            $exe=@(Get-ChildItem $target -Filter fyto.exe -Recurse)
+            if($exe.Count -ne 1 -or $exe[0].VersionInfo.FileVersion -ne "1.0.0.$v"){throw 'Extracted viewer version mismatch'}
+          }
+          python -m pip install --quiet pillow
+          if($LASTEXITCODE){throw 'Pillow installation failed'}
+      - name: Prepare official BandiView trial on isolated runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup=Join-Path $env:RUNNER_TEMP 'bandiview-setup.exe'
+          Invoke-WebRequest 'https://bandisoft.app/bandiview/BANDIVIEW-SETUP-X64.EXE?20261103091858' -OutFile $setup
+          $sig=Get-AuthenticodeSignature $setup
+          if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Bandisoft'){throw 'Vendor signature validation failed'}
+          $target=Join-Path $env:RUNNER_TEMP 'bandiview-compare'
+          $p=Start-Process $setup -ArgumentList "/S /D:`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'Vendor silent install failed'}
+          if(!(Test-Path "$target/BandiView.exe")){throw 'Vendor executable missing'}
+          "FYTO_BANDIVIEW_DIR=$target" >> $env:GITHUB_ENV
+          "FYTO_BANDIVIEW_VERSION=$((Get-Item "$target/BandiView.exe").VersionInfo.FileVersion)" >> $env:GITHUB_ENV
+          Get-FileHash $setup
+      - name: Prepare candidate viewer for exact-binary comparison
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/released-73 | Out-Null
+          Copy-Item build/payload/fyto.exe build/released-73/fyto.exe
+      - name: Verify first opening without redundant decode
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $msi=Join-Path $env:RUNNER_TEMP 'fyto-72.msi'
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'baselines/fyto-Setup-1.0.0.72.msi') -Destination $msi
+          if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne 'c1879d8a4ba298adf56c1a7e3c46414ce84c8e9616f83dd5f26694bff77717ce'){throw '72 baseline digest mismatch'}
+          $target=Join-Path $pwd 'build/released-72'
+          $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if($p.ExitCode -ne 0){throw '72 extraction failed'}
+          New-Item -ItemType Directory -Force build/released-candidate | Out-Null
+          Copy-Item build/payload/fyto.exe build/released-candidate/fyto.exe
+          python tests/profile_cold_open.py
+          if($LASTEXITCODE){throw 'Cold open performance gate failed'}
+      - name: Preserve cold-open evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-cold-open
+          path: build/cold-open/*
+          retention-days: 14
+      - name: Gate 24-photo revisit performance against 71 and BandiView
+        shell: pwsh
+        run: python tests/compare_released_52.py
+      - name: Preserve performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-73-performance
+          path: build/compare52/results.json
+          if-no-files-found: warn
+      - name: Preserve raw audit evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-runtime-audit
+          path: |
+            build/audit-runtime/*
+            build/icc-profile-audit/results.json
+            build/extended-audit/results.json
+            build/extended-audit/handoff.tsv
+            build/extended-audit/*-render.png
+          if-no-files-found: warn
+          retention-days: 30
       - name: Verify MSI uses the registered install directory and preserves settings
         shell: pwsh
         run: |
@@ -83,3 +236,4 @@ jobs:
             release-assets/fyto-*-macos-universal.dmg
           if-no-files-found: error
           retention-days: 30
+
