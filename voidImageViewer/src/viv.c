@@ -365,6 +365,7 @@ typedef struct _viv_load_job_s
     _viv_display_env_t fit_env;
     UINT64 prefetch_pixels;
     volatile LONG stop, promoted;
+    BOOL prefetch_skipped;
 } _viv_load_job_t;
 
 enum { _VIV_LOAD_KEEP_FIRST = 1, _VIV_LOAD_DISCARD };
@@ -853,6 +854,8 @@ static _viv_load_job_t *_viv_active_load = NULL, *_viv_retired_load = NULL;
 static BYTE _viv_load_is_preload = 0;
 static WIN32_FIND_DATA *_viv_load_image_next_fd = NULL;
 static WIN32_FIND_DATA _viv_requested_fd;
+/* Remember an intentional skip until a new foreground selection is made. */
+static WIN32_FIND_DATA _viv_skipped_prefetch_fd;
 static int _viv_wheel_navigation;
 static int _viv_wheel_delta;
 // While set, queued navigation steps are accumulated and replayed once, so a
@@ -2574,6 +2577,9 @@ static void _viv_retain_display_before_load(const WIN32_FIND_DATA *target)
 static void _viv_open(WIN32_FIND_DATA *fd,int is_preload)
 {
     fyto_cold_trace("open",fd->cFileName,0,0,is_preload);
+    if (is_preload && *_viv_skipped_prefetch_fd.cFileName &&
+        _viv_same_image(fd, &_viv_skipped_prefetch_fd)) return;
+    if (!is_preload) _viv_skipped_prefetch_fd.cFileName[0] = 0;
     _viv_preview_t cached = {0};
     BOOL preserve_preload = FALSE;
     if (is_preload && (_viv_active_load || (_viv_load_image_next_fd && !_viv_load_image_next_is_preload) ||
@@ -4277,6 +4283,8 @@ if(msg==WM_NCLBUTTONDOWN && config_show_caption){if(_viv_is_fullscreen && wParam
                             if (_viv_active_load->preview_only)
                             {
                                 WIN32_FIND_DATA file = *_viv_load_fd;
+                                if (_viv_active_load->prefetch_skipped && !_viv_load_image_terminate)
+                                    _viv_skipped_prefetch_fd = file;
                                 BOOL selected = !_viv_load_image_terminate &&
                                     _viv_same_image(&file, &_viv_requested_fd);
                                 _viv_release_load(_viv_active_load);
@@ -12272,7 +12280,7 @@ static DWORD WINAPI _viv_load_image_thread_proc(void *param)
                 !memcmp(signature,"\211PNG\r\n\032\n",8) &&
                 _viv_loading_in_background(job) &&
                 (UINT64)fyto_png_u32(signature+16)*fyto_png_u32(signature+20)>job->prefetch_pixels){
-                job->preview_only=TRUE;ret=1;CloseHandle(h);h=INVALID_HANDLE_VALUE;
+                job->prefetch_skipped=TRUE;job->preview_only=TRUE;ret=1;CloseHandle(h);h=INVALID_HANDLE_VALUE;
             }
             if(h!=INVALID_HANDLE_VALUE && peeked>=4 &&
                 ((!memcmp(signature,"II\052\0",4)) || (!memcmp(signature,"MM\0\052",4)))){
@@ -12284,7 +12292,7 @@ static DWORD WINAPI _viv_load_image_thread_proc(void *param)
                         if(fyto_wic_open(&header,&CLSID_WICTiffDecoder,stream,&format)){
                             IWICBitmapDecoder_GetFrameCount(header.decoder,&frames);
                             if(!_viv_cache_image_fits(header.wide,header.high,frames)){
-                                job->preview_only=TRUE;ret=1;
+                                job->prefetch_skipped=TRUE;job->preview_only=TRUE;ret=1;
                             }
                         }
                         fyto_wic_close(&header);
@@ -12412,6 +12420,7 @@ static DWORD WINAPI _viv_load_image_thread_proc(void *param)
 
         if (png_pixels > job->prefetch_pixels && _viv_loading_in_background(job))
         {
+            job->prefetch_skipped = TRUE;
             job->preview_only = TRUE;
             ret = 1;
         }

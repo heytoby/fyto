@@ -2,7 +2,7 @@ name: Package fyto for Windows and macOS
 
 on:
   push:
-    branches: ['build/fyto-*', 'perf/fyto-52-comparison', 'perf/fyto-cold-open']
+    branches: ['build/fyto-*', 'perf/fyto-52-comparison', 'perf/fyto-cold-open', 'perf/fyto-unread']
   workflow_dispatch:
   workflow_call:
 
@@ -28,10 +28,35 @@ jobs:
           }
           python -m pip install --disable-pip-version-check --quiet pillow
           if ($LASTEXITCODE) { throw 'Pillow is required for image regression tests' }
+      - name: Reproduce idle prefetch loop in exact 73 baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $msi=Join-Path $env:RUNNER_TEMP 'prefetch-baseline.msi'
+          gh release download 'v1.0.0.73-rc.1' --repo $env:GITHUB_REPOSITORY --pattern 'fyto-Setup-1.0.0.73.msi' --output $msi --clobber
+          if($LASTEXITCODE){throw 'Draft baseline download failed'}
+          if((Get-FileHash $msi).Hash.ToLowerInvariant() -ne '0a76e1cb1be7ba356d80bf67a6e5971915c7f7659ad3eafe750a061f454de8d3'){throw '73 baseline digest mismatch'}
+          $target=Join-Path $pwd 'build/prefetch-baseline'
+          $p=Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$target`"" -WindowStyle Hidden -Wait -PassThru
+          if($p.ExitCode -ne 0){throw 'Baseline extraction failed'}
+          $exe=@(Get-ChildItem $target -Recurse -Filter fyto.exe)
+          if($exe.Count -ne 1){throw 'Baseline viewer missing'}
+          python tests/test_prefetch_idle.py --viewer $exe[0].FullName --label baseline --expect-loop
+          if($LASTEXITCODE){throw 'Baseline loop not reproduced'}
       - name: Build and verify the Windows installer
         id: build
         shell: pwsh
         run: ./scripts/Build-Release.ps1
+      - name: Verify skipped prefetch stays idle and explicit open works
+        shell: pwsh
+        run: python tests/test_prefetch_idle.py --viewer build/payload/fyto.exe --label fixed
+      - name: Preserve prefetch evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fyto-prefetch-idle
+          path: build/prefetch-idle/*
+          retention-days: 14
       - name: Audit actual paint latency and 1000 image transitions
         shell: pwsh
         run: python tests/audit_runtime.py
